@@ -1,4 +1,6 @@
 <?php
+use MediaWiki\Api\ApiBase;
+
 /**
  * Api module to load GeetestCaptcha
  *
@@ -7,7 +9,7 @@
  */
 class ApiGeetestCaptchaCode extends ApiBase {
 	public function execute() {
-		# Get a new FancyCaptcha form data
+		// Get new GeetestCaptcha data
 		$captcha = new GeetestCaptcha();
 		$code = $captcha->getCode();
 

@@ -1,253 +1,150 @@
 <?php
-/**
- * 极验行为式验证安全平台，php 网站主后台包含的库文件
- *
- * @author Tanxu
- */
+
+use MediaWiki\Config\ServiceOptions;
+use MediaWiki\Http\HttpRequestFactory;
+
 class GeetestLib {
-    const GT_SDK_VERSION = 'php_3.0.0';
+	private const SDK_VERSION = 'php_3.0.0';
 
-    public static $connectTimeout = 1;
-    public static $socketTimeout  = 1;
+	/**
+	 * @internal For use by ServiceWiring
+	 */
+	public const CONSTRUCTOR_OPTIONS = [
+		'GeetestID',
+		'GeetestKey',
+		'GeetestConnectTimeout',
+		'GeetestSocketTimeout',
+	];
 
-    private $response;
+	private string $captchaId;
+	private string $privateKey;
+	private HttpRequestFactory $httpRequestFactory;
+	private int $connectTimeout;
+	private int $socketTimeout;
 
-    public function __construct($captcha_id, $private_key) {
-        $this->captcha_id  = $captcha_id;
-        $this->private_key = $private_key;
-    }
+	public function __construct( HttpRequestFactory $httpRequestFactory, ServiceOptions $options ) {
+		$options->assertRequiredOptions( self::CONSTRUCTOR_OPTIONS );
+		$this->httpRequestFactory = $httpRequestFactory;
+		$this->captchaId = (string)$options->get( 'GeetestID' );
+		$this->privateKey = (string)$options->get( 'GeetestKey' );
+		$this->connectTimeout = max( 1, (int)$options->get( 'GeetestConnectTimeout' ) );
+		$this->socketTimeout = max( 1, (int)$options->get( 'GeetestSocketTimeout' ) );
+	}
 
-    /**
-     * 判断极验服务器是否down机
-     *
-     * @param array $data
-     * @return int
-     */
-    public function pre_process($param, $new_captcha=1) {
-        $data = array('gt'=>$this->captcha_id,
-                     'new_captcha'=>$new_captcha
-                );
-        $data = array_merge($data,$param);
-        $query = http_build_query($data);
-        $url = "http://api.geetest.com/register.php?" . $query;
-        $challenge = $this->send_request($url);
-        if (strlen($challenge) != 32) {
-            $this->failback_process();
-            return 0;
-        }
-        $this->success_process($challenge);
-        return 1;
-    }
+	public function getCaptchaId(): string {
+		return $this->captchaId;
+	}
 
-    /**
-     * @param $challenge
-     */
-    private function success_process($challenge) {
-        $challenge      = md5($challenge . $this->private_key);
-        $result         = array(
-            'success'   => 1,
-            'gt'        => $this->captcha_id,
-            'challenge' => $challenge,
-            'new_captcha'=>1
-        );
-        $this->response = $result;
-    }
+	/**
+	 * Initialize a captcha.
+	 *
+	 * @param array $param
+	 * @param int $newCaptcha
+	 * @return array
+	 */
+	public function preProcess( array $param, int $newCaptcha = 1 ): array {
+		$data = array_merge( [
+			'gt' => $this->captchaId,
+			'new_captcha' => $newCaptcha,
+		], $param );
+		$url = 'https://api.geetest.com/register.php?' . http_build_query( $data );
+		$challenge = $this->sendGetRequest( $url );
+		if ( strlen( $challenge ) !== 32 ) {
+			return $this->failbackProcess();
+		}
+		return $this->successProcess( $challenge );
+	}
 
-    /**
-     *
-     */
-    private function failback_process() {
-        $rnd1           = md5(rand(0, 100));
-        $rnd2           = md5(rand(0, 100));
-        $challenge      = $rnd1 . substr($rnd2, 0, 2);
-        $result         = array(
-            'success'   => 0,
-            'gt'        => $this->captcha_id,
-            'challenge' => $challenge,
-            'new_captcha'=>1
-        );
-        $this->response = $result;
-    }
+	private function successProcess( string $challenge ): array {
+		return [
+			'success' => 1,
+			'gt' => $this->captchaId,
+			'challenge' => md5( $challenge . $this->privateKey ),
+			'new_captcha' => 1,
+		];
+	}
 
-    /**
-     * @return mixed
-     */
-    public function get_response_str() {
-        return json_encode($this->response);
-    }
+	private function failbackProcess(): array {
+		$rnd1 = md5( (string)random_int( 0, 100 ) );
+		$rnd2 = md5( (string)random_int( 0, 100 ) );
+		return [
+			'success' => 0,
+			'gt' => $this->captchaId,
+			'challenge' => $rnd1 . substr( $rnd2, 0, 2 ),
+			'new_captcha' => 1,
+		];
+	}
 
-    /**
-     * 返回数组方便扩展
-     *
-     * @return mixed
-     */
-    public function get_response() {
-        return $this->response;
-    }
+	/**
+	 * Validate the captcha response using the Geetest server.
+	 *
+	 * @param string $challenge
+	 * @param string $validate
+	 * @param string $seccode
+	 * @param array $param
+	 * @param int $jsonFormat
+	 * @return bool
+	 */
+	public function successValidate(
+		string $challenge,
+		string $validate,
+		string $seccode,
+		array $param,
+		int $jsonFormat = 1
+	): bool {
+		if ( !$this->checkValidate( $challenge, $validate ) ) {
+			return false;
+		}
+		$query = array_merge( [
+			'seccode' => $seccode,
+			'timestamp' => time(),
+			'challenge' => $challenge,
+			'captchaid' => $this->captchaId,
+			'json_format' => $jsonFormat,
+			'sdk' => self::SDK_VERSION,
+		], $param );
+		$response = $this->postRequest( 'https://api.geetest.com/validate.php', $query );
+		$obj = json_decode( $response, true );
+		if ( !is_array( $obj ) || !isset( $obj['seccode'] ) ) {
+			return false;
+		}
+		return hash_equals( md5( $seccode ), (string)$obj['seccode'] );
+	}
 
-    /**
-     * 正常模式获取验证结果
-     *
-     * @param string $challenge
-     * @param string $validate
-     * @param string $seccode
-     * @param array $param
-     * @return int
-     */
-    public function success_validate($challenge, $validate, $seccode,$param, $json_format=1) {
-        if (!$this->check_validate($challenge, $validate)) {
-            return 0;
-        }
-        $query = array(
-            "seccode" => $seccode,
-            "timestamp"=>time(),
-            "challenge"=>$challenge,
-            "captchaid"=>$this->captcha_id,
-            "json_format"=>$json_format,
-            "sdk"     => self::GT_SDK_VERSION
-        );
-        $query = array_merge($query,$param);
-        $url          = "http://api.geetest.com/validate.php";
-        $codevalidate = $this->post_request($url, $query);
-        $obj = json_decode($codevalidate,true);
-        if ($obj === false){
-            return 0;
-        }
-        if ($obj['seccode'] == md5($seccode)) {
-            return 1;
-        } else {
-            return 0;
-        }
-    }
+	/**
+	 * Validate the captcha response locally in failback mode.
+	 *
+	 * @param string $challenge
+	 * @param string $validate
+	 * @param string $seccode
+	 * @return bool
+	 */
+	public function failValidate( string $challenge, string $validate, string $seccode ): bool {
+		return hash_equals( md5( $challenge ), $validate );
+	}
 
-    /**
-     * 宕机模式获取验证结果
-     *
-     * @param $challenge
-     * @param $validate
-     * @param $seccode
-     * @return int
-     */
-    public function fail_validate($challenge, $validate, $seccode) {
-        if(md5($challenge) == $validate){
-            return 1;
-        }else{
-            return 0;
-        }
-    }
+	private function checkValidate( string $challenge, string $validate ): bool {
+		if ( strlen( $validate ) !== 32 ) {
+			return false;
+		}
+		return hash_equals( md5( $this->privateKey . 'geetest' . $challenge ), $validate );
+	}
 
-    /**
-     * @param $challenge
-     * @param $validate
-     * @return bool
-     */
-    private function check_validate($challenge, $validate) {
-        if (strlen($validate) != 32) {
-            return false;
-        }
-        if (md5($this->private_key . 'geetest' . $challenge) != $validate) {
-            return false;
-        }
+	private function sendGetRequest( string $url ): string {
+		return $this->httpRequestFactory->request( 'GET', $url, [
+			'timeout' => $this->socketTimeout,
+			'connectTimeout' => $this->connectTimeout,
+		], __METHOD__ ) ?? '';
+	}
 
-        return true;
-    }
-
-    /**
-     * GET 请求
-     *
-     * @param $url
-     * @return mixed|string
-     */
-    private function send_request($url) {
-        if (function_exists('curl_exec')) {
-            $ch = curl_init();
-            curl_setopt($ch, CURLOPT_URL, $url);
-            curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, self::$connectTimeout);
-            curl_setopt($ch, CURLOPT_TIMEOUT, self::$socketTimeout);
-            curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
-            $data = curl_exec($ch);
-            $curl_errno = curl_errno($ch);
-            curl_close($ch);
-            if ($curl_errno >0) {
-                return 0;
-            }else{
-                return $data;
-            }
-        } else {
-            $opts    = array(
-                'http' => array(
-                    'method'  => "GET",
-                    'timeout' => self::$connectTimeout + self::$socketTimeout,
-                )
-            );
-            $context = stream_context_create($opts);
-            $data    = @file_get_contents($url, false, $context);
-            if($data){ 
-                return $data;
-            }else{ 
-                return 0;
-            } 
-        }
-    }
-
-    /**
-     *
-     * @param       $url
-     * @param array $postdata
-     * @return mixed|string
-     */
-    private function post_request($url, $postdata = '') {
-        if (!$postdata) {
-            return false;
-        }
-
-        $data = http_build_query($postdata);
-        if (function_exists('curl_exec')) {
-            $ch = curl_init();
-            curl_setopt($ch, CURLOPT_URL, $url);
-            curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
-            curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, self::$connectTimeout);
-            curl_setopt($ch, CURLOPT_TIMEOUT, self::$socketTimeout);
-
-            //不可能执行到的代码
-            if (!$postdata) {
-                curl_setopt($ch, CURLOPT_USERAGENT, $_SERVER['HTTP_USER_AGENT']);
-            } else {
-                curl_setopt($ch, CURLOPT_POST, 1);
-                curl_setopt($ch, CURLOPT_POSTFIELDS, $data);
-            }
-            $data = curl_exec($ch);
-
-            if (curl_errno($ch)) {
-                $err = sprintf("curl[%s] error[%s]", $url, curl_errno($ch) . ':' . curl_error($ch));
-                $this->triggerError($err);
-            }
-
-            curl_close($ch);
-        } else {
-            if ($postdata) {
-                $opts    = array(
-                    'http' => array(
-                        'method'  => 'POST',
-                        'header'  => "Content-type: application/x-www-form-urlencoded\r\n" . "Content-Length: " . strlen($data) . "\r\n",
-                        'content' => $data,
-                        'timeout' => self::$connectTimeout + self::$socketTimeout
-                    )
-                );
-                $context = stream_context_create($opts);
-                $data    = file_get_contents($url, false, $context);
-            }
-        }
-
-        return $data;
-    }
-
-
-    
-    /**
-     * @param $err
-     */
-    private function triggerError($err) {
-        trigger_error($err);
-    }
+	private function postRequest( string $url, array $postData ): string {
+		if ( !$postData ) {
+			return '';
+		}
+		return $this->httpRequestFactory->request( 'POST', $url, [
+			'postData' => $postData,
+			'timeout' => $this->socketTimeout,
+			'connectTimeout' => $this->connectTimeout,
+		], __METHOD__ ) ?? '';
+	}
 }

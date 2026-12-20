@@ -1,49 +1,60 @@
 <?php
 
+use MediaWiki\Api\ApiBase;
 use MediaWiki\Auth\AuthenticationRequest;
+use MediaWiki\Context\RequestContext;
+use MediaWiki\Extension\ConfirmEdit\Auth\CaptchaAuthenticationRequest;
+use MediaWiki\Extension\ConfirmEdit\Hooks as ConfirmEditHooks;
+use MediaWiki\Extension\ConfirmEdit\SimpleCaptcha\SimpleCaptcha;
+use MediaWiki\Html\Html;
+use MediaWiki\Language\RawMessage;
+use MediaWiki\MediaWikiServices;
+use MediaWiki\Request\WebRequest;
+use MediaWiki\Status\Status;
+use MediaWiki\User\User;
 
 class GeetestCaptcha extends SimpleCaptcha {
+	/** @var string */
 	protected static $messagePrefix = 'geetest-';
 
-	private static $passedId = [];
+	/** @var string[] */
+	private array $passedId = [];
 
-	private $error = null;
+	private ?string $error = null;
 
 	public function getCode() {
-		global $wgGeetestID, $wgGeetestKey, $wgRequest, $wgUser;
-		if(!empty($wgUser)){
-			$uid = strval($wgUser->getID());
-		} else {
-			$uid = 'guest';
-		}
-		$GtSdk = new GeetestLib($wgGeetestID, $wgGeetestKey);
+		$requestContext = RequestContext::getMain();
+		$user = $requestContext->getUser();
+		$request = $requestContext->getRequest();
+		$uid = (string)$user->getId();
+
+		$geetestLib = $this->getGeetestLib();
 		$data = [
-			"user_id" => $uid,
-			"client_type" => "web",
-			"ip_address" => $wgRequest->getIP(),
+			'user_id' => $uid,
+			'client_type' => 'web',
+			'ip_address' => $request->getIP(),
 		];
-		$status = $GtSdk->pre_process($data, 1);
+		$code = $geetestLib->preProcess( $data, 1 );
 		$session = [
-			'gtserver' => $status,
+			'gtserver' => $code['success'],
 			'user_id' => $uid,
 		];
-		$sessId = $this->storeCaptcha($session);
-		$code = json_decode($GtSdk->get_response_str(), true);
+		$sessId = $this->storeCaptcha( $session );
 		$code['id'] = $sessId;
 		return $code;
 	}
 
-	/**
-	 * Get the captcha form.
-	 * @param int $tabIndex
-	 * @return array
-	 */
-	public function getFormInformation( $tabIndex = 1 ) {
-		$output = Html::openElement( 'script', [
+	private function getGeetestLib(): GeetestLib {
+		return MediaWikiServices::getInstance()->getService( 'GeetestCaptcha.GeetestLib' );
+	}
+
+	private function buildGeetestWidget( string $scene = 'normal' ): string {
+		$jsParam = json_encode( $scene );
+		return Html::openElement( 'script', [
 			'type' => 'text/javascript',
-		]) . 'if(typeof mw !== "undefined") {
+		] ) . 'if(typeof mw !== "undefined") {
 			mw.loader.using(["ext.confirmEdit.GeetestCaptcha.styles", "ext.confirmEdit.GeetestCaptcha"], function(){
-				isekai.initConfirmEditGeetest();
+				isekai.initConfirmEditGeetest(' . $jsParam . ');
 			});
 		}' . Html::closeElement( 'script' ) . Html::openElement( 'div', [
 			'class' => [
@@ -54,9 +65,18 @@ class GeetestCaptcha extends SimpleCaptcha {
 			<div class="bounce1"></div>
 			<div class="bounce2"></div>
 			<div class="bounce3"></div>
-		</div>' . Html::hidden( 'wpCaptchaId', false, [
+		</div>';
+	}
+
+	/**
+	 * Get the captcha form.
+	 * @param int $tabIndex
+	 * @return array
+	 */
+	public function getFormInformation( $tabIndex = 1 ) {
+		$output = $this->buildGeetestWidget() . Html::hidden( 'wpCaptchaId', '', [
 			'class' => 'geetest-captcha-id',
-		] ) . Html::hidden( 'wpCaptchaWord', false, [
+		] ) . Html::hidden( 'wpCaptchaWord', '', [
 			'class' => 'geetest-captcha-data',
 		] ) . Html::closeElement( 'div' );
 		return [
@@ -75,7 +95,7 @@ class GeetestCaptcha extends SimpleCaptcha {
 	protected function logCheckError( $info ) {
 		if ( $info instanceof Status ) {
 			$errors = $info->getErrors();
-			$error = $errors[0][0];
+			$error = $errors[0][0] ?? 'unknown';
 		} elseif ( is_array( $info ) ) {
 			$error = implode( ',', $info );
 		} else {
@@ -90,65 +110,80 @@ class GeetestCaptcha extends SimpleCaptcha {
 	 * @return array
 	 */
 	protected function getCaptchaParamsFromRequest( WebRequest $request ) {
-		$index = $request->getVal('wpCaptchaId');
-		$response = json_decode($request->getVal('wpCaptchaWord'), true);
-		
+		$index = $request->getVal( 'wpCaptchaId', $request->getVal( 'captchaid' ) );
+		$response = json_decode( $request->getVal( 'wpCaptchaWord',
+			$request->getVal( 'captchaword' ) ), true );
+
 		return [ $index, $response ];
 	}
 
 	/**
-	 * Check, if the user solved the captcha.
+	 * Check if the user solved the captcha.
 	 *
-	 * Based on reference implementation:
-	 * https://github.com/google/recaptcha#php
-	 *
-	 * @param mixed $request datas
-	 * @param string $word captcha solution
+	 * @param mixed $index
+	 * @param mixed $request Captcha response data
 	 * @return bool
 	 */
 	protected function passCaptcha( $index, $request ) {
-		global $wgRequest, $wgUser, $wgGeetestID, $wgGeetestKey;
-		// 缓存的结果
-		if(in_array($index, self::$passedId)){
-			return true;
+		$requestContext = RequestContext::getMain();
+		$user = $requestContext->getUser();
+		$webRequest = $requestContext->getRequest();
+
+		if ( !$request || !is_array( $request ) ) {
+			[ $index, $request ] = $this->getCaptchaParamsFromRequest( $webRequest );
 		}
-		// Build data to append to request
-		if(!empty($wgUser)){
-			$uid = strval($wgUser->getID());
-		} else {
-			$uid = 'guest';
+		if ( isset( $request['geetest_id'] ) ) {
+			$index = $request['geetest_id'];
 		}
-
-		if(!$request){
-			list($index, $request) = $this->getCaptchaParamsFromRequest($wgRequest);
-		}
-
-		$session = $this->retrieveCaptcha($index);
-		$this->clearCaptcha($index);
-
-		$GtSdk = new GeetestLib($wgGeetestID, $wgGeetestKey);
-		$data = [
-			"user_id" => $uid,
-			"client_type" => "web",
-			"ip_address" => $wgRequest->getIP(),
-		];
-
-		if ($session['gtserver'] == 1) { //在线验证
-			$status = $GtSdk->success_validate($request['geetest_challenge'], $request['geetest_validate'], $request['geetest_seccode'], $data);
-		} else { //离线验证
-			$status = $GtSdk->fail_validate($request['geetest_challenge'], $request['geetest_validate'], $request['geetest_seccode']);
-		}
-
-		if($status){
-			self::$passedId[] = $index;
-			return true;
-		} else {
+		if ( !isset(
+			$request['geetest_challenge'],
+			$request['geetest_validate'],
+			$request['geetest_seccode']
+		) ) {
 			return false;
 		}
+		if ( in_array( $index, $this->passedId, true ) ) {
+			return true;
+		}
+
+		$uid = (string)$user->getId();
+		$session = $this->retrieveCaptcha( $index );
+		$this->clearCaptcha( $index );
+		if ( !$session ) {
+			return false;
+		}
+
+		$geetestLib = $this->getGeetestLib();
+		$data = [
+			'user_id' => $uid,
+			'client_type' => 'web',
+			'ip_address' => $webRequest->getIP(),
+		];
+
+		if ( (int)( $session['gtserver'] ?? 0 ) === 1 ) {
+			$status = $geetestLib->successValidate(
+				$request['geetest_challenge'],
+				$request['geetest_validate'],
+				$request['geetest_seccode'],
+				$data
+			);
+		} else {
+			$status = $geetestLib->failValidate(
+				$request['geetest_challenge'],
+				$request['geetest_validate'],
+				$request['geetest_seccode']
+			);
+		}
+
+		if ( $status ) {
+			$this->passedId[] = $index;
+			return true;
+		}
+		return false;
 	}
 
-	public function passCaptchaLimited($index, $request, User $user){
-		return $this->passCaptcha($index, $request);
+	public function passCaptchaLimited( $index, $request, User $user ) {
+		return $this->passCaptcha( $index, $request );
 	}
 
 	/**
@@ -157,17 +192,18 @@ class GeetestCaptcha extends SimpleCaptcha {
 	protected function addCaptchaAPI( &$resultArr ) {
 		$resultArr['captcha'] = $this->describeCaptchaType();
 		$resultArr['captcha']['error'] = $this->error;
+		$resultArr['captcha']['id'] = bin2hex( random_bytes( 16 ) );
+		$resultArr['captcha']['question'] = $this->buildGeetestWidget( 'mobileFrontend' );
 	}
 
 	/**
 	 * @return array
 	 */
 	public function describeCaptchaType() {
-		global $wgReCaptchaSiteKey;
 		return [
 			'type' => 'geetestcaptcha',
-			'mime' => 'image/png',
-			'key' => $wgReCaptchaSiteKey,
+			'mime' => 'text/html',
+			'key' => $this->getGeetestLib()->getCaptchaId(),
 		];
 	}
 
@@ -193,9 +229,12 @@ class GeetestCaptcha extends SimpleCaptcha {
 	 * @return bool
 	 */
 	public function apiGetAllowedParams( ApiBase $module, &$params, $flags ) {
-		if ( $flags && $this->isAPICaptchaModule( $module ) ) {
-			$params['g-recaptcha-response'] = [
-				ApiBase::PARAM_HELP_MSG => 'renocaptcha-apihelp-param-g-recaptcha-response',
+		if ( $this->isAPICaptchaModule( $module ) ) {
+			$params['captchaword'] = [
+				ApiBase::PARAM_HELP_MSG => 'captcha-apihelp-param-captchaword',
+			];
+			$params['captchaid'] = [
+				ApiBase::PARAM_HELP_MSG => 'captcha-apihelp-param-captchaid',
 			];
 		}
 
@@ -213,7 +252,7 @@ class GeetestCaptcha extends SimpleCaptcha {
 	/**
 	 * @param array $captchaData
 	 * @param string $id
-	 * @return Message
+	 * @return \MediaWiki\Message\Message
 	 */
 	public function getCaptchaInfo( $captchaData, $id ) {
 		return wfMessage( 'renocaptcha-info' );

@@ -1,7 +1,7 @@
 {
 	"name": "GeetestCaptcha",
 	"author": [
-		"..."
+		"Hyperzlib"
 	],
 	"version": "0.1.1",
 	"url": "https://www.mediawiki.org/wiki/Extension:ConfirmEdit",
@@ -9,7 +9,7 @@
 	"license-name": "GPL-2.0-or-later",
 	"type": "antispam",
 	"requires": {
-		"MediaWiki": ">= 1.35.0"
+		"MediaWiki": ">= 1.41.0"
 	},
 	"MessagesDirs": {
 		"GeetestCaptcha": [
@@ -27,14 +27,34 @@
 		"HTMLGeetestCaptchaField": "includes/HTMLGeetestCaptchaField.php",
 		"GeetestCaptchaAuthenticationRequest": "includes/GeetestCaptchaAuthenticationRequest.php"
 	},
+	"ServiceWiringFiles": [
+		"GeetestCaptcha.services.php"
+	],
+	"HookHandlers": {
+		"main": {
+			"class": "GeetestCaptchaHooks"
+		}
+	},
 	"config": {
-		"CaptchaClass": "GeetestCaptcha",
-		"GeetestID": "",
-		"GeetestKey": ""
+		"CaptchaClass": {
+			"value": "GeetestCaptcha"
+		},
+		"GeetestID": {
+			"value": ""
+		},
+		"GeetestKey": {
+			"value": ""
+		},
+		"GeetestConnectTimeout": {
+			"value": 1
+		},
+		"GeetestSocketTimeout": {
+			"value": 1
+		}
 	},
 	"ResourceFileModulePaths": {
 		"localBasePath": "resources",
-		"remoteExtPath": "ConfirmEdit/GeetestCaptcha/resources"
+		"remoteExtPath": "GeetestCaptcha/resources"
 	},
 	"ResourceModules": {
 		"ext.confirmEdit.GeetestCaptcha.visualEditor": {
@@ -55,10 +75,14 @@
 		}
 	},
 	"Hooks": {
-		"ResourceLoaderGetConfigVars": "GeetestCaptchaHooks::onResourceLoaderGetConfigVars"
+		"ResourceLoaderGetConfigVars": "main"
 	},
-	"VisualEditorPluginModules": [
-		"ext.confirmEdit.GeetestCaptcha.visualEditor"
-	],
-	"manifest_version": 1
+	"attributes": {
+		"VisualEditor": {
+			"PluginModules": [
+				"ext.confirmEdit.GeetestCaptcha.visualEditor"
+			]
+		}
+	},
+	"manifest_version": 2
 }

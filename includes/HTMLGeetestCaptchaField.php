@@ -1,17 +1,20 @@
 <?php
 
+use MediaWiki\HTMLForm\HTMLFormField;
+use MediaWiki\Html\Html;
+
 /**
- * Creates a ReCaptcha v2 widget. Does not return any data; handling the data submitted by the
+ * Creates a Geetest widget. Does not return any data; handling the data submitted by the
  * widget is callers' responsibility.
  */
 class HTMLGeetestCaptchaField extends HTMLFormField {
-	/** @var string Error returned by ReCaptcha in the previous round. */
-	protected $error;
+	/** @var string|null Error returned by Geetest in the previous round. */
+	protected ?string $error;
 
 	/**
 	 * Parameters:
-	 * - key: (string, required) ReCaptcha public key
-	 * - error: (string) ReCaptcha error from previous round
+	 * - error: (string|null) Geetest error from previous round
+	 *
 	 * @param array $params
 	 */
 	public function __construct( array $params ) {
@@ -39,9 +42,9 @@ class HTMLGeetestCaptchaField extends HTMLFormField {
 			<div class="bounce1"></div>
 			<div class="bounce2"></div>
 			<div class="bounce3"></div>
-		</div>' . Html::hidden( 'wpCaptchaId', false, [
+		</div>' . Html::hidden( 'wpCaptchaId', '', [
 			'class' => 'geetest-captcha-id',
-		] ) . Html::hidden( 'wpCaptchaWord', false, [
+		] ) . Html::hidden( 'wpCaptchaWord', '', [
 			'class' => 'geetest-captcha-data',
 		] ) . Html::closeElement( 'div' );
 		return $output;

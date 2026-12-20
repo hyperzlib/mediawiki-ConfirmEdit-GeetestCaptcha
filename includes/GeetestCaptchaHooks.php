@@ -1,20 +1,20 @@
 <?php
 
-class GeetestCaptchaHooks {
+use MediaWiki\Config\Config;
+use MediaWiki\ResourceLoader\Hook\ResourceLoaderGetConfigVarsHook;
+
+class GeetestCaptchaHooks implements ResourceLoaderGetConfigVarsHook {
 	/**
 	 * Adds extra variables to the global config
 	 *
 	 * @param array &$vars Global variables object
-	 * @return bool Always true
+	 * @param string $skin
+	 * @param Config $config
+	 * @return void
 	 */
-	public static function onResourceLoaderGetConfigVars( array &$vars ) {
-		global $wgGeetestID, $wgGeetestKey;
-		global $wgCaptchaClass;
-
-		if ( $wgCaptchaClass === 'GeetestCaptcha' ) {
+	public function onResourceLoaderGetConfigVars( array &$vars, $skin, Config $config ): void {
+		if ( $config->get( 'CaptchaClass' ) === 'GeetestCaptcha' ) {
 			$vars['wgConfirmEditConfig'] = [];
 		}
-
-		return true;
 	}
 }
