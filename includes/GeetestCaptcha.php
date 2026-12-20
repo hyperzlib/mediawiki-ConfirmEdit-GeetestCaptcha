@@ -26,7 +26,11 @@ class GeetestCaptcha extends SimpleCaptcha {
 		$requestContext = RequestContext::getMain();
 		$user = $requestContext->getUser();
 		$request = $requestContext->getRequest();
-		$uid = (string)$user->getId();
+		if ($user->isAnon) {
+			$uid = 'guest';
+		} else {
+			$uid = (string)$user->getId();
+		}
 
 		$geetestLib = $this->getGeetestLib();
 		$data = [
@@ -246,7 +250,7 @@ class GeetestCaptcha extends SimpleCaptcha {
 	}
 
 	public function getCaptcha() {
-		return [];
+	    return [];
 	}
 
 	/**
